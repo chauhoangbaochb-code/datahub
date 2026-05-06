@@ -1,0 +1,104 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Assumed Data Model
+    // ===============================================================
+    //
+    // Collection: students
+    // Document ID: auto-generated or email-based
+    // Fields:
+    //   - Email: string (required)
+    //   - First Name: string (optional)
+    //   - Last Name: string (optional)
+    //   - Enrollments: string (optional)
+    //   - Last sign in: string (optional)
+    //   - courses: map (required)
+    //   - history: list (optional)
+    //
+    // Collection: metadata
+    // Document ID: app
+    // Fields:
+    //   - lastUpdatedBy: string (required)
+    //   - lastUpdatedAt: timestamp (required)
+    //   - totalStudents: number (required)
+    //
+    // Collection: team_members
+    // Document ID: email
+    // Fields:
+    //   - addedBy: string
+    //   - addedAt: timestamp
+    //
+    // ===============================================================
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+    
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isAuthenticated() &&
+        (
+          (request.auth.token.email != null && exists(/databases/$(database)/documents/team_members/$(request.auth.token.email.lower()))) ||
+          (request.auth.token.email == "chauhoangbao.chb@gmail.com" && request.auth.token.email_verified == true) ||
+          (request.auth.token.email == "hoangbao.cv@gmail.com" && request.auth.token.email_verified == true) ||
+          (request.auth.token.email == "chbao@wisedoo.org" && request.auth.token.email_verified == true) ||
+          (request.auth.token.email == "thuyet.nguyen@wisedoo.org" && request.auth.token.email_verified == true) ||
+          (request.auth.token.email == "anh.thu@wisedoo.org" && request.auth.token.email_verified == true)
+        );
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function hasRequiredStudentFields() {
+      return request.resource.data.keys().hasAll(['Email', 'courses']) &&
+             request.resource.data.Email is string &&
+             request.resource.data.courses is map;
+    }
+
+    function hasRequiredMetadataFields() {
+      return request.resource.data.keys().hasAll(['lastUpdatedBy', 'lastUpdatedAt', 'totalStudents']) &&
+             request.resource.data.lastUpdatedBy is string &&
+             request.resource.data.lastUpdatedAt is timestamp &&
+             request.resource.data.totalStudents is number;
+    }
+
+    // ===============================================================
+    // Rules
+    // ===============================================================
+
+    match /team_members/{email} {
+      allow read: if isAdmin();
+      allow create, update: if isAdmin() && request.resource.data.keys().hasAll(['addedBy', 'addedAt']);
+      allow delete: if isAdmin();
+    }
+
+    match /students/{studentId} {
+      // Only admins (team members) can read and write student data
+      allow read: if isAdmin();
+      allow create, update: if isAdmin() && hasRequiredStudentFields();
+      allow delete: if isAdmin();
+    }
+
+    match /metadata/{docId} {
+      // Only admins can read and write metadata
+      allow read: if isAdmin();
+      allow create, update: if isAdmin() && hasRequiredMetadataFields();
+      allow delete: if isAdmin();
+    }
+
+    match /snapshots/{snapshotId} {
+      // Only admins can read and write snapshots
+      allow read: if isAdmin();
+      allow create, update: if isAdmin() && request.resource.data.keys().hasAll(['kpis', 'createdAt', 'createdBy', 'totalStudents']);
+      allow delete: if isAdmin();
+    }
+  }
+}

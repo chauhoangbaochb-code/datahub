@@ -1,0 +1,130 @@
+{
+  "entities": {
+    "StudentProfile": {
+      "title": "Student Profile",
+      "description": "A student's profile including their master data and course progress.",
+      "type": "object",
+      "properties": {
+        "Email": {
+          "type": "string",
+          "format": "email",
+          "description": "The student's email address."
+        },
+        "First Name": {
+          "type": "string",
+          "description": "The student's first name."
+        },
+        "Last Name": {
+          "type": "string",
+          "description": "The student's last name."
+        },
+        "Enrollments": {
+          "type": "string",
+          "description": "Number of enrollments."
+        },
+        "Last sign in": {
+          "type": "string",
+          "description": "Last sign in date."
+        },
+        "courses": {
+          "type": "object",
+          "description": "A map of course names to course progress data."
+        },
+        "history": {
+          "type": "array",
+          "description": "A history of course progress updates.",
+          "items": {
+            "type": "object",
+            "properties": {
+              "updatedAt": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "snapshotId": {
+                "type": "string"
+              },
+              "courses": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      },
+      "required": ["Email", "courses"]
+    },
+    "AppMetadata": {
+      "title": "App Metadata",
+      "description": "Metadata about the application data state.",
+      "type": "object",
+      "properties": {
+        "lastUpdatedBy": {
+          "type": "string",
+          "description": "Email of the user who last updated the data."
+        },
+        "lastUpdatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp of the last update."
+        },
+        "totalStudents": {
+          "type": "number",
+          "description": "Total number of students processed."
+        }
+      },
+      "required": ["lastUpdatedBy", "lastUpdatedAt", "totalStudents"]
+    },
+    "Snapshot": {
+      "title": "Data Snapshot",
+      "description": "A historical snapshot of KPIs and data state.",
+      "type": "object",
+      "properties": {
+        "kpis": {
+          "type": "object",
+          "description": "The calculated KPIs at the time of the snapshot."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp when the snapshot was created."
+        },
+        "createdBy": {
+          "type": "string",
+          "description": "Email of the user who created the snapshot."
+        },
+        "totalStudents": {
+          "type": "number",
+          "description": "Total number of students in the snapshot."
+        },
+        "masterFileName": {
+          "type": "string",
+          "description": "Name of the master file used."
+        },
+        "childFiles": {
+          "type": "array",
+          "description": "List of child files used."
+        }
+      },
+      "required": ["kpis", "createdAt", "createdBy", "totalStudents"]
+    }
+  },
+  "firestore": {
+    "/students/{studentId}": {
+      "schema": {
+        "$ref": "#/entities/StudentProfile"
+      },
+      "description": "Collection of all processed student profiles."
+    },
+    "/metadata/app": {
+      "schema": {
+        "$ref": "#/entities/AppMetadata"
+      },
+      "description": "Singleton document storing app-wide metadata."
+    },
+    "/snapshots/{snapshotId}": {
+      "schema": {
+        "$ref": "#/entities/Snapshot"
+      },
+      "description": "Collection of historical data snapshots."
+    }
+  }
+}
