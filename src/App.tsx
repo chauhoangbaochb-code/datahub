@@ -11,9 +11,8 @@ import { Label } from './components/ui/label';
 import { Select } from './components/ui/select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from './components/ui/table';
 
-import { auth, db, loginWithGoogle, logout } from './firebase';
-import { onAuthStateChanged, User } from 'firebase/auth';
-import { collection, doc, writeBatch, getDocs, setDoc, serverTimestamp, onSnapshot, deleteDoc, updateDoc } from 'firebase/firestore';
+import { supabase, signInWithEmail, signUpWithEmail, logout } from './supabase';
+import { User } from '@supabase/supabase-js';
 
 enum OperationType {
   CREATE = 'create',
@@ -31,27 +30,9 @@ interface FirestoreErrorInfo {
   authInfo: any;
 }
 
-function handleFirestoreError(error: unknown, operationType: OperationType, path: string | null) {
-  const errInfo: FirestoreErrorInfo = {
-    error: error instanceof Error ? error.message : String(error),
-    authInfo: {
-      userId: auth.currentUser?.uid,
-      email: auth.currentUser?.email,
-      emailVerified: auth.currentUser?.emailVerified,
-      isAnonymous: auth.currentUser?.isAnonymous,
-      tenantId: auth.currentUser?.tenantId,
-      providerInfo: auth.currentUser?.providerData.map(provider => ({
-        providerId: provider.providerId,
-        displayName: provider.displayName,
-        email: provider.email,
-        photoUrl: provider.photoURL
-      })) || []
-    },
-    operationType,
-    path
-  }
-  console.error('Firestore Error: ', JSON.stringify(errInfo));
-  throw new Error(JSON.stringify(errInfo));
+function handleSupabaseError(error: any, operationType: string, path: string | null) {
+  console.error(`Supabase Error (${operationType} @ ${path}):`, error);
+  throw new Error(error.message || String(error));
 }
 
 const shortenCourseName = (name: string) => {
@@ -102,11 +83,7 @@ const OPERATORS = [
 const COLORS = ['#6366f1', '#8b5cf6', '#ec4899', '#f43f5e', '#f59e0b'];
 
 const ALLOWED_EMAILS = [
-  'chauhoangbao.chb@gmail.com',
-  'hoangbao.cv@gmail.com',
-  'chbao@wisedoo.org',
-  'thuyet.nguyen@wisedoo.org',
-  'anh.thu@wisedoo.org'
+  'chauhoangbao.chb@gmail.com'
 ];
 
 function AccessDenied({ email, onLogout }: { email: string, onLogout: () => void }) {
@@ -123,16 +100,16 @@ function AccessDenied({ email, onLogout }: { email: string, onLogout: () => void
             <div className="w-20 h-20 bg-red-50 rounded-3xl flex items-center justify-center mx-auto mb-6">
               <ShieldAlert className="w-10 h-10 text-red-500" />
             </div>
-            <CardTitle className="text-2xl font-display text-slate-900">Truy cập bị từ chối</CardTitle>
+            <CardTitle className="text-2xl font-display text-slate-900">Chờ duyệt truy cập</CardTitle>
             <CardDescription className="text-base mt-2">
-              Tài khoản <span className="font-semibold text-slate-900">{email}</span> không có quyền truy cập vào hệ thống này.
+              Tài khoản <span className="font-semibold text-slate-900">{email}</span> đã được đăng ký nhưng chưa được Admin duyệt.
             </CardDescription>
           </CardHeader>
           <CardContent className="pb-10 px-8 flex flex-col gap-4">
             <div className="bg-slate-50 p-4 rounded-xl border border-slate-100 flex items-start gap-3">
               <Lock className="w-5 h-5 text-slate-400 shrink-0 mt-0.5" />
               <p className="text-sm text-slate-600 leading-relaxed">
-                Vui lòng liên hệ với quản trị viên nếu bạn tin rằng đây là một sự nhầm lẫn hoặc để yêu cầu quyền truy cập.
+                Vui lòng liên hệ với Admin **chauhoangbao.chb@gmail.com** để yêu cầu kích hoạt tài khoản của bạn.
               </p>
             </div>
             <Button 
@@ -150,7 +127,7 @@ function AccessDenied({ email, onLogout }: { email: string, onLogout: () => void
   );
 }
 
-const calculateKPIs = (data: StudentProfile[]) => {
+const calculateKPIs = (data: StudentProfile[], teamMembers: string[] = []) => {
   if (data.length === 0) return null;
   
   const totalUsers = data.length;
@@ -250,7 +227,8 @@ const calculateKPIs = (data: StudentProfile[]) => {
   const topStudents = data
     .filter(p => {
       const email = (p['Email'] || p.Email || '').toLowerCase();
-      return !ALLOWED_EMAILS.some(adminEmail => adminEmail.toLowerCase() === email);
+      return !ALLOWED_EMAILS.some(adminEmail => adminEmail.toLowerCase() === email) && 
+             !teamMembers.some(teamEmail => teamEmail.toLowerCase() === email);
     })
     .map(p => {
       let completed = 0;
@@ -299,6 +277,85 @@ const calculateKPIs = (data: StudentProfile[]) => {
   };
 };
 
+function LoginView({ onLogin, onRegister }: { onLogin: (e: string, p: string) => Promise<void>, onRegister: (e: string, p: string) => Promise<void> }) {
+  const [isSignUp, setIsSignUp] = useState(false);
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [isLoading, setIsLoading] = useState(false);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setIsLoading(true);
+    try {
+      if (isSignUp) {
+        await onRegister(email, password);
+        alert("Đăng ký thành công! Vui lòng chờ Admin duyệt quyền truy cập.");
+      } else {
+        await onLogin(email, password);
+      }
+    } catch (error: any) {
+      alert(error.message || "Có lỗi xảy ra");
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  return (
+    <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
+      <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} className="w-full max-w-md">
+        <Card className="border-none shadow-2xl overflow-hidden">
+          <div className="h-2 bg-blue-600"></div>
+          <CardHeader className="text-center pt-10 pb-6">
+            <div className="w-16 h-16 bg-blue-50 rounded-2xl flex items-center justify-center mx-auto mb-4">
+              <BookOpen className="w-8 h-8 text-blue-600" />
+            </div>
+            <CardTitle className="text-2xl font-display text-slate-900">E-learning Data Hub</CardTitle>
+            <CardDescription className="text-base mt-1">
+              {isSignUp ? 'Tạo tài khoản mới' : 'Đăng nhập vào hệ thống nội bộ'}
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="pb-8 px-8">
+            <form onSubmit={handleSubmit} className="space-box flex flex-col gap-4">
+              <div className="space-y-2">
+                <Label htmlFor="email">Email</Label>
+                <Input 
+                  id="email" 
+                  type="email" 
+                  placeholder="name@company.com" 
+                  value={email} 
+                  onChange={(e) => setEmail(e.target.value)} 
+                  required 
+                />
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="password">Mật khẩu</Label>
+                <Input 
+                  id="password" 
+                  type="password" 
+                  placeholder="••••••••" 
+                  value={password} 
+                  onChange={(e) => setPassword(e.target.value)} 
+                  required 
+                />
+              </div>
+              <Button type="submit" disabled={isLoading} className="w-full h-11 mt-2 bg-blue-600 hover:bg-blue-700">
+                {isLoading ? 'Đang xử lý...' : (isSignUp ? 'Đăng ký' : 'Đăng nhập')}
+              </Button>
+              <button 
+                type="button" 
+                onClick={() => setIsSignUp(!isSignUp)}
+                className="text-sm text-blue-600 hover:underline mt-2"
+              >
+                {isSignUp ? 'Đã có tài khoản? Đăng nhập' : 'Chưa có tài khoản? Đăng ký ngay'}
+              </button>
+            </form>
+          </CardContent>
+        </Card>
+      </motion.div>
+    </div>
+  );
+}
+
 export default function App() {
   const [activeTab, setActiveTab] = useState<'dashboard' | 'data' | 'settings'>('dashboard');
   const [viewMode, setViewMode] = useState<'student' | 'course'>('student');
@@ -342,83 +399,108 @@ export default function App() {
   }, [user, teamMembers]);
 
   useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, (currentUser) => {
-      setUser(currentUser);
+    // Check initial session
+    supabase.auth.getSession().then(({ data: { session } }) => {
+      setUser(session?.user ?? null);
       setIsAuthReady(true);
     });
-    return () => unsubscribe();
+
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
+      setUser(session?.user ?? null);
+      setIsAuthReady(true);
+    });
+
+    return () => subscription.unsubscribe();
   }, []);
 
   useEffect(() => {
-    if (!isAuthReady) return;
-    if (!user) {
-      setIsLoadingData(false);
-      return;
-    }
-
-    if (!isAllowed) {
-      // If not in hardcoded list, we might still be loading team members
-      // We don't set isLoadingData to false yet, we wait for the team check
+    if (!isAuthReady || !user || !isAllowed) {
+      if (isAuthReady && !user) setIsLoadingData(false);
       return;
     }
 
     setIsLoadingData(true);
 
-    const unsubMeta = onSnapshot(doc(db, 'metadata', 'app'), (docSnap) => {
-      if (docSnap.exists()) {
-        setAppMetadata(docSnap.data());
+    // Fetch Metadata
+    const fetchMeta = async () => {
+      const { data, error } = await supabase.from('metadata').select('*').eq('id', 'app').single();
+      if (error && error.code !== 'PGRST116') {
+         handleSupabaseError(error, 'GET', 'metadata/app');
+      } else if (data) {
+        setAppMetadata({
+          ...data,
+          lastUpdatedAt: data.last_updated_at ? { toDate: () => new Date(data.last_updated_at) } : null,
+          lastUpdatedBy: data.last_updated_by,
+          masterFileName: data.master_file_name,
+          childFiles: data.child_files
+        });
       }
-    }, (error) => {
-      handleFirestoreError(error, OperationType.GET, 'metadata/app');
-    });
+    };
 
-    const unsubStudents = onSnapshot(collection(db, 'students'), (snapshot) => {
-      const students: StudentProfile[] = [];
-      snapshot.forEach(doc => {
-        students.push(doc.data() as StudentProfile);
-      });
-      setMappedData(students);
+    // Fetch Students
+    const fetchStudents = async () => {
+      const { data, error } = await supabase.from('students').select('*');
+      if (error) {
+        handleSupabaseError(error, 'LIST', 'students');
+      } else {
+        setMappedData((data || []).map(s => ({
+          ...s,
+          'Email': s.email,
+          'First Name': s.first_name,
+          'Last Name': s.last_name,
+          'Enrollments': s.enrollments,
+          'Last sign in': s.last_sign_in,
+          'Date created': s.date_created,
+          courses: s.courses || {},
+          history: s.history || []
+        })));
+      }
       setIsLoadingData(false);
-    }, (error) => {
-      handleFirestoreError(error, OperationType.LIST, 'students');
-      setIsLoadingData(false);
-    });
+    };
 
-    const unsubSnapshots = onSnapshot(collection(db, 'snapshots'), (snapshot) => {
-      const snaps: any[] = [];
-      snapshot.forEach(doc => {
-        snaps.push({ id: doc.id, ...doc.data() });
-      });
-      // Sort by createdAt descending
-      snaps.sort((a, b) => {
-        const timeA = a.createdAt?.toMillis() || 0;
-        const timeB = b.createdAt?.toMillis() || 0;
-        return timeB - timeA;
-      });
-      setSnapshots(snaps);
-    }, (error) => {
-      handleFirestoreError(error, OperationType.LIST, 'snapshots');
-    });
+    // Fetch Snapshots
+    const fetchSnapshots = async () => {
+      const { data, error } = await supabase.from('snapshots').select('*').order('created_at', { ascending: false });
+      if (error) {
+        handleSupabaseError(error, 'LIST', 'snapshots');
+      } else {
+        setSnapshots((data || []).map(snap => ({
+           ...snap,
+           createdAt: { toMillis: () => new Date(snap.created_at).getTime() }
+        })));
+      }
+    };
+
+    fetchMeta();
+    fetchStudents();
+    fetchSnapshots();
+
+    // Setup Realtime subscriptions (optional, but good for keeping in sync)
+    const studentsSub = supabase.channel('custom-all-channel')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'students' }, () => {
+        fetchStudents();
+      })
+      .subscribe();
 
     return () => {
-      unsubMeta();
-      unsubStudents();
-      unsubSnapshots();
+      studentsSub.unsubscribe();
     };
   }, [user, isAuthReady, isAllowed]);
 
   useEffect(() => {
     if (!user || !isAuthReady) return;
 
-    const unsubTeam = onSnapshot(collection(db, 'team_members'), (snapshot) => {
-      setTeamMembers(snapshot.docs.map(doc => doc.id));
-      // If we got here, we are allowed (either hardcoded or in collection)
-    }, (error) => {
-      // If we get a permission error, it means we aren't an admin/team member
-      console.log("Team access restricted:", error.message);
-      setIsLoadingData(false);
-    });
-    return () => unsubTeam();
+    const fetchTeam = async () => {
+      const { data, error } = await supabase.from('team_members').select('email');
+      if (error) {
+        console.log("Team access restricted:", error.message);
+        setIsLoadingData(false);
+      } else {
+        setTeamMembers(data.map(d => d.email));
+      }
+    };
+    
+    fetchTeam();
   }, [user, isAuthReady]);
 
   // --- File Handling ---
@@ -491,23 +573,18 @@ export default function App() {
 
     setIsProcessing(true);
     try {
-      const snapshot = await getDocs(collection(db, 'students'));
-      const batchSize = 400;
-      for (let i = 0; i < snapshot.docs.length; i += batchSize) {
-        const batch = writeBatch(db);
-        const chunk = snapshot.docs.slice(i, i + batchSize);
-        chunk.forEach(docSnap => batch.delete(docSnap.ref));
-        await batch.commit();
-      }
+      const { error: delError } = await supabase.from('students').delete().neq('email', '');
+      if (delError) throw delError;
 
-      const metaRef = doc(db, 'metadata', 'app');
-      await setDoc(metaRef, {
-        lastUpdatedBy: user.email || 'Không rõ',
-        lastUpdatedAt: serverTimestamp(),
-        totalStudents: 0,
-        masterFileName: null,
-        childFiles: []
+      const { error: metaError } = await supabase.from('metadata').upsert({
+        id: 'app',
+        last_updated_by: user.email || 'Không rõ',
+        last_updated_at: new Date().toISOString(),
+        total_students: 0,
+        master_file_name: null,
+        child_files: []
       });
+      if (metaError) throw metaError;
 
       alert("Đã xóa tất cả dữ liệu thành công.");
     } catch (error) {
@@ -524,34 +601,28 @@ export default function App() {
 
     setIsProcessing(true);
     try {
-      const snapshot = await getDocs(collection(db, 'students'));
-      const batchSize = 400;
-      
-      for (let i = 0; i < snapshot.docs.length; i += batchSize) {
-        const batch = writeBatch(db);
-        const chunk = snapshot.docs.slice(i, i + batchSize);
-        
-        chunk.forEach(docSnap => {
-          const data = docSnap.data() as StudentProfile;
-          if (data.courses && data.courses[courseName]) {
-            const updatedCourses = { ...data.courses };
-            delete updatedCourses[courseName];
-            batch.update(docSnap.ref, { courses: updatedCourses });
-          }
-        });
-        
-        await batch.commit();
-      }
+      // Update each student row to remove this course
+      const { data: students, error: fetchError } = await supabase.from('students').select('email, courses');
+      if (fetchError) throw fetchError;
+
+      const updates = students.map(s => {
+        const updatedCourses = { ...s.courses };
+        delete updatedCourses[courseName];
+        return { email: s.email, courses: updatedCourses };
+      });
+
+      const { error: upError } = await supabase.from('students').upsert(updates);
+      if (upError) throw upError;
 
       // Update metadata
-      const metaRef = doc(db, 'metadata', 'app');
       const updatedChildFiles = (appMetadata?.childFiles || []).filter((cf: any) => cf.name !== courseName);
-      
-      await updateDoc(metaRef, {
-        lastUpdatedBy: user.email || 'Không rõ',
-        lastUpdatedAt: serverTimestamp(),
-        childFiles: updatedChildFiles
+      const { error: metaError } = await supabase.from('metadata').upsert({
+        id: 'app',
+        last_updated_by: user.email || 'Không rõ',
+        last_updated_at: new Date().toISOString(),
+        child_files: updatedChildFiles
       });
+      if (metaError) throw metaError;
 
       alert(`Đã xóa thành công khóa học "${courseName}"`);
     } catch (error) {
@@ -578,7 +649,6 @@ export default function App() {
       let profiles: Record<string, StudentProfile> = {};
       
       if (masterFile) {
-        // Full refresh or initial upload
         const masterData = await parseCSV(masterFile);
         masterData.forEach(row => {
           const email = row['Email'];
@@ -586,12 +656,7 @@ export default function App() {
             profiles[email] = { ...row, courses: {} };
           }
         });
-
-        // If we are doing a full refresh, we might want to keep existing courses if they are not being re-uploaded
-        // But the current logic seems to be "Master + current ChildFiles = New State"
-        // Let's stick to that for full refresh.
       } else {
-        // Just adding more child files to existing students
         mappedData.forEach(profile => {
           const email = profile['Email'] || profile.Email;
           if (email) {
@@ -615,78 +680,81 @@ export default function App() {
       });
 
       const profilesArray = Object.values(profiles);
-
-      const snapshotRef = doc(collection(db, 'snapshots'));
-      const snapshotId = snapshotRef.id;
       const nowIso = new Date().toISOString();
 
       // Fetch existing students to preserve history
-      const existingStudentsSnap = await getDocs(collection(db, 'students'));
-      const existingStudents: Record<string, StudentProfile> = {};
-      existingStudentsSnap.forEach(docSnap => {
-        existingStudents[docSnap.id] = docSnap.data() as StudentProfile;
+      const { data: existingData, error: fetchError } = await supabase.from('students').select('email, courses, history');
+      if (fetchError) throw fetchError;
+      
+      const existingStudents: Record<string, any> = {};
+      (existingData || []).forEach(s => {
+        existingStudents[s.email] = s;
       });
 
-      // Upload/Update students
-      const uploadBatchSize = 400;
-      for (let i = 0; i < profilesArray.length; i += uploadBatchSize) {
-        const batch = writeBatch(db);
-        const chunk = profilesArray.slice(i, i + uploadBatchSize);
+      // Prepare Upsert Data
+      const upsertData = profilesArray.map(profile => {
+        const email = profile['Email'] || profile.Email;
+        const existing = existingStudents[email];
+        let history = existing?.history || [];
         
-        chunk.forEach(profile => {
-          const email = profile['Email'] || profile.Email;
-          if (!email) return;
-          const docId = email.replace(/[^a-zA-Z0-9]/g, '_');
-          const docRef = doc(db, 'students', docId);
-          
-          const existing = existingStudents[docId];
-          let history = existing?.history || [];
-          
-          // If the student already exists and has course data, save it to history
-          if (existing && Object.keys(existing.courses || {}).length > 0) {
-            history = [
-              {
-                updatedAt: nowIso,
-                snapshotId: snapshotId,
-                courses: existing.courses
-              },
-              ...history
-            ].slice(0, 20); // Keep last 20 records to avoid hitting 1MB document limit
-          }
+        if (existing && Object.keys(existing.courses || {}).length > 0) {
+          history = [
+            {
+              updatedAt: nowIso,
+              snapshotId: 'temp_id', 
+              courses: existing.courses
+            },
+            ...history
+          ].slice(0, 20);
+        }
 
-          batch.set(docRef, { ...profile, history }, { merge: true });
-        });
-        
-        await batch.commit();
+        return {
+          email,
+          first_name: profile['First Name'],
+          last_name: profile['Last Name'],
+          enrollments: profile['Enrollments'],
+          last_sign_in: profile['Last sign in'],
+          date_created: profile['Date created'],
+          courses: profile.courses,
+          history,
+          updated_at: nowIso
+        };
+      });
+
+      // Split into batches of 200 to avoid request size limits
+      const batchSize = 200;
+      for (let i = 0; i < upsertData.length; i += batchSize) {
+        const chunk = upsertData.slice(i, i + batchSize);
+        const { error: upError } = await supabase.from('students').upsert(chunk);
+        if (upError) throw upError;
       }
 
-      // Update metadata
-      const metaRef = doc(db, 'metadata', 'app');
+      // Update Metadata
       const newChildFiles = childFiles.map(cf => ({ name: cf.name, fileName: cf.file.name }));
       const existingChildFiles = masterFile ? [] : (appMetadata?.childFiles || []);
-      
-      // Filter out any existing child files that have the same course name as new ones
       const filteredExisting = existingChildFiles.filter((ecf: any) => !newChildFiles.some(ncf => ncf.name === ecf.name));
       const combinedChildFiles = [...filteredExisting, ...newChildFiles];
 
-      await setDoc(metaRef, {
-        lastUpdatedBy: user.email || 'Không rõ',
-        lastUpdatedAt: serverTimestamp(),
-        totalStudents: profilesArray.length,
-        masterFileName: masterFile ? masterFile.name : appMetadata.masterFileName,
-        childFiles: combinedChildFiles
-      }, { merge: true });
+      const { error: metaError } = await supabase.from('metadata').upsert({
+        id: 'app',
+        last_updated_by: user.email || 'Không rõ',
+        last_updated_at: nowIso,
+        total_students: profilesArray.length,
+        master_file_name: masterFile ? masterFile.name : appMetadata.masterFileName,
+        child_files: combinedChildFiles
+      });
+      if (metaError) throw metaError;
 
-      // Save snapshot for historical comparison
-      const snapshotKPIs = calculateKPIs(profilesArray);
+      // Save Snapshot
+      const snapshotKPIs = calculateKPIs(profilesArray, teamMembers);
       if (snapshotKPIs) {
-        await setDoc(snapshotRef, {
+        await supabase.from('snapshots').insert({
           kpis: snapshotKPIs,
-          createdAt: serverTimestamp(),
-          createdBy: user.email || 'Không rõ',
-          totalStudents: profilesArray.length,
-          masterFileName: masterFile ? masterFile.name : appMetadata?.masterFileName,
-          childFiles: combinedChildFiles
+          created_at: nowIso,
+          created_by: user.email || 'Không rõ',
+          total_students: profilesArray.length,
+          master_file_name: masterFile ? masterFile.name : appMetadata?.masterFileName,
+          child_files: combinedChildFiles
         });
       }
 
@@ -694,10 +762,9 @@ export default function App() {
       setChildFiles([]);
       setActiveTab('dashboard');
       alert("Cập nhật cơ sở dữ liệu thành công!");
-    } catch (error) {
+    } catch (error: any) {
       console.error("Error processing data:", error);
-      alert("Xử lý dữ liệu thất bại. Vui lòng kiểm tra các tệp CSV hoặc quyền của bạn.");
-      handleFirestoreError(error, OperationType.WRITE, 'students/metadata');
+      alert(`Xử lý dữ liệu thất bại: ${error.message || error.details || "Lỗi không xác định"}`);
     } finally {
       setIsProcessing(false);
     }
@@ -718,9 +785,7 @@ export default function App() {
     }
   }, [courseNames, selectedFunnelCourse]);
 
-  const kpis = useMemo(() => {
-    return calculateKPIs(mappedData);
-  }, [mappedData]);
+  const kpis = useMemo(() => calculateKPIs(mappedData, teamMembers), [mappedData, teamMembers]);
 
   const displayKpis = useMemo(() => {
     if (selectedSnapshotId) {
@@ -1019,9 +1084,9 @@ export default function App() {
                       </Button>
                     )}
                   </div>
-                  {appMetadata.childFiles && appMetadata.childFiles.length > 0 && (
+                  {appMetadata?.childFiles && appMetadata.childFiles.length > 0 && (
                     <div className="p-4 bg-white rounded-xl border border-slate-100 shadow-sm sm:col-span-2">
-                      <span className="block text-slate-400 text-[10px] uppercase font-bold mb-2">Khóa học đã xử lý ({appMetadata.childFiles.length})</span>
+                      <span className="block text-slate-400 text-[10px] uppercase font-bold mb-2">Khóa học đã xử lý ({appMetadata?.childFiles?.length || 0})</span>
                       <div className="flex flex-wrap gap-2">
                         {appMetadata.childFiles.map((cf: any, i: number) => (
                           <div key={i} className="px-3 py-1.5 bg-amber-50 text-amber-700 rounded-lg text-xs font-medium border border-amber-100 flex items-center gap-2 group relative">
@@ -1049,42 +1114,81 @@ export default function App() {
         </CardHeader>
       </Card>
 
-      <Card className="border-none shadow-sm overflow-hidden">
-        <CardHeader className="bg-slate-50/50 border-b border-slate-100 pb-6">
-          <CardTitle className="flex items-center gap-2 text-xl font-display"><Users className="w-5 h-5 text-indigo-500"/> Thành viên nhóm</CardTitle>
-          <CardDescription className="text-base">
-            Quản lý những người có quyền truy cập vào bảng điều khiển này.
-          </CardDescription>
+      {/* Quản lý thành viên (Duyệt người dùng) */}
+      <Card className="border-none shadow-xl shadow-slate-200/50 bg-white overflow-hidden">
+        <div className="h-1.5 bg-indigo-500"></div>
+        <CardHeader className="pb-4">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 bg-indigo-50 rounded-xl flex items-center justify-center">
+              <Users className="w-5 h-5 text-indigo-600" />
+            </div>
+            <div>
+              <CardTitle className="text-xl">Quản lý thành viên & Duyệt truy cập</CardTitle>
+              <CardDescription>Cấp quyền cho người dùng mới để họ có thể vào hệ thống</CardDescription>
+            </div>
+          </div>
         </CardHeader>
-        <CardContent className="pt-6 space-y-6">
-          <form 
-            onSubmit={async (e) => {
-              e.preventDefault();
-              const form = e.target as HTMLFormElement;
-              const emailInput = form.elements.namedItem('email') as HTMLInputElement;
-              const email = emailInput.value.trim().toLowerCase();
-              if (!email) return;
-              
-              try {
-                await setDoc(doc(db, 'team_members', email), {
-                  addedBy: user?.email,
-                  addedAt: serverTimestamp()
-                });
-                emailInput.value = '';
-              } catch (error) {
-                console.error(error);
-                alert("Không thể thêm thành viên. Bạn có thể không có quyền.");
-              }
-            }}
-            className="flex flex-col sm:flex-row gap-3"
-          >
-            <Input name="email" type="email" placeholder="colleague@example.com" required className="max-w-md h-12 text-base rounded-xl" />
-            <Button type="submit" className="h-12 px-8 rounded-xl bg-indigo-600 hover:bg-indigo-700">Thêm thành viên</Button>
-          </form>
+        <CardContent className="space-y-6">
+          <div className="flex gap-2">
+            <Input 
+              id="new-member-email"
+              placeholder="Nhập email người dùng mới (ví dụ: colleague@gmail.com)" 
+              className="h-12 rounded-xl"
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  const input = e.currentTarget;
+                  const email = input.value.trim().toLowerCase();
+                  if (email) {
+                    const addMember = async () => {
+                      const { error } = await supabase.from('team_members').upsert({
+                        email,
+                        added_by: user?.email,
+                        added_at: new Date().toISOString()
+                      });
+                      if (error) alert("Lỗi: " + error.message);
+                      else {
+                        input.value = '';
+                        setTeamMembers(prev => [...new Set([...prev, email])]);
+                        alert("Đã duyệt thành công cho " + email);
+                      }
+                    };
+                    addMember();
+                  }
+                }
+              }}
+            />
+            <Button 
+              className="h-12 px-6 rounded-xl bg-indigo-600 hover:bg-indigo-700"
+              onClick={() => {
+                const input = document.getElementById('new-member-email') as HTMLInputElement;
+                const email = input.value.trim().toLowerCase();
+                if (email) {
+                  const addMember = async () => {
+                    const { error } = await supabase.from('team_members').upsert({
+                      email,
+                      added_by: user?.email,
+                      added_at: new Date().toISOString()
+                    });
+                    if (error) alert("Lỗi: " + error.message);
+                    else {
+                      input.value = '';
+                      setTeamMembers(prev => [...new Set([...prev, email])]);
+                      alert("Đã duyệt thành công cho " + email);
+                    }
+                  };
+                  addMember();
+                }
+              }}
+            >
+              <Plus className="w-4 h-4 mr-2" /> Duyệt thành viên
+            </Button>
+          </div>
 
           <div className="space-y-3">
-            <h4 className="text-xs font-bold text-slate-400 uppercase tracking-widest">Thành viên đang hoạt động</h4>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <h4 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
+              Danh sách thành viên đã duyệt ({teamMembers.length})
+            </h4>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
               {teamMembers.map((email) => (
                 <div key={email} className="flex items-center justify-between p-3 bg-slate-50 rounded-xl border border-slate-100 group">
                   <div className="flex items-center gap-3">
@@ -1093,14 +1197,16 @@ export default function App() {
                     </div>
                     <span className="text-sm font-medium text-slate-700">{email}</span>
                   </div>
-                  {email !== user?.email && (
+                  {email !== user?.email && !ALLOWED_EMAILS.includes(email) && (
                     <Button 
                       variant="ghost" 
                       size="icon" 
                       className="h-8 w-8 text-slate-300 hover:text-red-500 opacity-0 group-hover:opacity-100 transition-opacity"
                       onClick={async () => {
-                        if (confirm(`Xóa ${email} khỏi nhóm?`)) {
-                          await deleteDoc(doc(db, 'team_members', email));
+                        if (confirm(`Xóa quyền truy cập của ${email}?`)) {
+                          const { error } = await supabase.from('team_members').delete().eq('email', email);
+                          if (error) alert("Không thể xóa.");
+                          else setTeamMembers(prev => prev.filter(e => e !== email));
                         }
                       }}
                     >
@@ -2273,7 +2379,7 @@ export default function App() {
       <div className="min-h-screen bg-slate-50 flex items-center justify-center">
         <div className="text-slate-500 flex flex-col items-center gap-4">
           <div className="w-8 h-8 border-4 border-blue-500 border-t-transparent rounded-full animate-spin"></div>
-          <p>Đang tải dữ liệu ứng dụng...</p>
+          <p>Đang tải dữ liệu hệ thống...</p>
         </div>
       </div>
     );
@@ -2281,29 +2387,10 @@ export default function App() {
 
   if (!user) {
     return (
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4 relative overflow-hidden">
-        <div className="absolute top-0 left-0 w-full h-full bg-[radial-gradient(ellipse_at_top_right,_var(--tw-gradient-stops))] from-blue-100 via-slate-50 to-slate-50" />
-        <motion.div 
-          initial={{ opacity: 0, y: 20 }}
-          animate={{ opacity: 1, y: 0 }}
-          className="w-full max-w-md relative z-10"
-        >
-          <Card className="border-none shadow-xl shadow-blue-900/5 bg-white/80 backdrop-blur-xl">
-            <CardHeader className="text-center pb-8 pt-10">
-              <div className="w-16 h-16 bg-blue-600 rounded-2xl flex items-center justify-center mx-auto mb-6 shadow-lg shadow-blue-500/30">
-                <BarChart2 className="w-8 h-8 text-white" />
-              </div>
-              <CardTitle className="text-3xl font-display font-bold tracking-tight text-slate-900">E-learning Hub</CardTitle>
-              <CardDescription className="text-base mt-2">Đăng nhập để truy cập bảng điều khiển nhóm</CardDescription>
-            </CardHeader>
-            <CardContent className="flex justify-center pb-10 px-8">
-              <Button onClick={loginWithGoogle} size="lg" className="w-full h-14 text-lg rounded-xl flex items-center gap-3 bg-slate-900 hover:bg-slate-800 shadow-lg shadow-slate-900/20">
-                <LogIn className="w-5 h-5" /> Đăng nhập bằng Google
-              </Button>
-            </CardContent>
-          </Card>
-        </motion.div>
-      </div>
+      <LoginView 
+        onLogin={async (e, p) => { await signInWithEmail(e, p); }} 
+        onRegister={async (e, p) => { await signUpWithEmail(e, p); }} 
+      />
     );
   }
 
@@ -2350,13 +2437,9 @@ export default function App() {
             <div className="flex items-center gap-4 sm:border-l sm:pl-8 border-slate-200">
               <div className="flex items-center gap-3">
                 <div className="w-8 h-8 rounded-full bg-slate-200 flex items-center justify-center overflow-hidden border border-slate-300">
-                  {user.photoURL ? (
-                    <img src={user.photoURL} alt="Avatar" className="w-full h-full object-cover" referrerPolicy="no-referrer" />
-                  ) : (
-                    <Users className="w-4 h-4 text-slate-500" />
-                  )}
+                  <Users className="w-4 h-4 text-slate-500" />
                 </div>
-                <span className="text-sm font-medium text-slate-700 hidden md:block">{user.displayName || user.email}</span>
+                <span className="text-sm font-medium text-slate-700 hidden md:block">{user.email}</span>
               </div>
               <Button variant="ghost" size="icon" onClick={logout} title="Đăng xuất" className="text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-full">
                 <LogOut className="w-5 h-5" />
